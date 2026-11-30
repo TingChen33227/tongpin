@@ -2,21 +2,37 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f5f8f7">
+<meta name="description" content="同频 · 宿舍小圈子的多合一站点：卧底游戏、探店打卡、活动报名、共享账本">
 <title>同频 · 宿舍小圈子</title>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="https://fastly.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://fastly.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
 </head>
 <body>
-<header><div class="wrap nav">
-  <a class="brand" href="./">同频</a>
-  <span class="spacer"></span>
-  <span id="nav-links"></span>
-</div></header>
-<div class="wrap" id="app"></div>
-<footer>同频 · 自建服务 · 数据存在自己的服务器上</footer>
-<div class="toast" id="toast"></div>
+<div class="bg" aria-hidden="true">
+  <span class="blob b1"></span>
+  <span class="blob b2"></span>
+  <span class="blob b3"></span>
+</div>
+<div id="routebar" aria-hidden="true"></div>
+<header>
+  <div class="wrap nav">
+    <a class="brand" href="./">
+      <span class="logo">同</span>
+      <span class="brand-txt">同频<small>TONGPIN</small></span>
+    </a>
+    <span class="spacer"></span>
+    <span id="nav-links"></span>
+  </div>
+</header>
+<main class="wrap" id="app"></main>
+<footer>
+  <span class="foot-line"></span>
+  同频 · 自建服务 · 数据存在自己的服务器上
+</footer>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="app.js"></script>
 </body>
 </html>
