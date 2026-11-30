@@ -2,14 +2,22 @@
 let ME = null;
 let pollTimer = null;
 
-/* 部署环境适配：GitHub Pages 等静态托管通过 ?api= 或默认隧道地址访问后端 */
+/* 部署环境适配：GitHub Pages 等静态托管通过 ?api= 或 backend.json 找后端 */
 const HASHMODE = location.hostname.endsWith('.github.io') || new URLSearchParams(location.search).has('hash');
-const API_BASE = (function () {
+let API_BASE = (function () {
   const q = new URLSearchParams(location.search).get('api');
   if (q) return q.replace(/\/$/, '');
-  if (HASHMODE) return 'https://veteran-newsletters-add-app.trycloudflare.com';
   return '';
 })();
+async function loadConfig() {
+  if (API_BASE || !HASHMODE) return;
+  try {
+    const r = await fetch('backend.json?t=' + Date.now(), { cache: 'no-store' });
+    const j = await r.json();
+    if (j && j.api) { API_BASE = String(j.api).replace(/\/$/, ''); return; }
+  } catch (e) {}
+  API_BASE = 'https://cst-spam-raid-upc.trycloudflare.com';
+}
 function asset(u) { return u ? (String(u).charAt(0) === '/' ? API_BASE + u : String(u)) : ''; }
 function pubUrl(p) { return HASHMODE ? location.origin + location.pathname + '#' + p : location.origin + p; }
 function link(p) { return HASHMODE ? '#' + p : p; }
@@ -95,9 +103,19 @@ async function api(path, method = 'GET', body) {
   } catch (e) { toast('网络异常，请重试'); return { ok: false }; }
 }
 
+async function apiSilent(path) {
+  try {
+    const headers = {};
+    const tk = getToken();
+    if (tk) headers['Authorization'] = 'Bearer ' + tk;
+    const r = await fetch(API_BASE + path, { headers, credentials: 'include' });
+    return await r.json();
+  } catch (e) { return { ok: false }; }
+}
+
 function renderNav() {
   if (!ME) { nav().innerHTML = '<a class="btn-sm" href="' + link('/') + '">首页</a>'; return; }
-  nav().innerHTML = '<a class="btn-sm" href="' + link('/settings') + '">设置中心</a>';
+  nav().innerHTML = '<a class="btn-sm" href="' + link('/') + '">首页</a><a class="btn-sm" href="' + link('/settings') + '">设置中心</a>';
 }
 
 function curPath() {
@@ -111,9 +129,66 @@ function go(p) {
 if (HASHMODE) window.addEventListener('hashchange', route);
 window.addEventListener('popstate', route);
 
+/* 顶栏进度条 + 进场动画 + 导航高亮 */
+let barMinUntil = 0;
+function startBar() {
+  const b = document.getElementById('routebar');
+  if (!b) return;
+  barMinUntil = Date.now() + 320;
+  b.classList.add('on');
+}
+function stopBar() {
+  const b = document.getElementById('routebar');
+  if (!b) return;
+  const wait = Math.max(0, barMinUntil - Date.now());
+  setTimeout(() => b.classList.remove('on'), wait + 120);
+}
+function highlightNav(p) {
+  document.querySelectorAll('#nav-links a').forEach(a => {
+    const href = a.getAttribute('href') || '';
+    const target = href.replace(/^.*#/, '') || '/';
+    const active = target === '/' ? (p === '/' || p === '') : p.startsWith(target);
+    a.classList.toggle('on', active);
+  });
+}
+function animateIn(nodes) {
+  const arr = [...nodes].filter(n => n.nodeType === 1 && !n.classList.contains('tab-pill'));
+  arr.forEach((n, i) => {
+    n.classList.add('enter');
+    if (i) n.style.animationDelay = Math.min(i, 5) * 55 + 'ms';
+  });
+}
+(function watchApp() {
+  const el = app();
+  if (!el || !window.MutationObserver) return;
+  new MutationObserver(muts => {
+    muts.forEach(m => {
+      if (m.type !== 'childList') return;
+      animateIn(m.addedNodes);
+    });
+  }).observe(el, { childList: true });
+})();
+
 function route() {
   if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
   const p = curPath();
+  highlightNav(p);
+  startBar();
+  try {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  } catch (e) {}
+  const done = () => stopBar();
+  let pr;
+  try {
+    pr = dispatch(p);
+  } catch (e) {
+    console.error(e);
+    app().innerHTML = '<div class="panel">页面出错了，<a href="' + link('/') + '">回首页</a></div>';
+  }
+  Promise.resolve(pr).then(done, done);
+}
+
+function dispatch(p) {
   if (p === '/' || p === '') return ME ? viewHome() : viewAuth();
   if (p === '/game') return viewGame();
   if (p === '/settings') return viewSettings();
@@ -135,33 +210,45 @@ function viewAuth() {
   const hasSaved = !!(saved && saved.u);
   app().innerHTML = `
   <div class="auth panel">
-    <h1 style="font-size:22px;margin-top:0">同频</h1>
-    <p class="muted">宿舍小圈子的多合一站点：卧底游戏、探店、活动、账本</p>
-    <div class="tabs">
+    <div class="auth-head">
+      <span class="logo">同</span>
+      <div>
+        <h1>同频</h1>
+        <p class="muted">宿舍小圈子的多合一站点：卧底游戏、探店、活动、账本</p>
+      </div>
+    </div>
+    <div class="tabs" id="tabs"><span class="tab-pill"></span>
       <div class="tab on" id="t-login">登录</div>
       <div class="tab" id="t-reg">注册</div>
     </div>
-    <label>用户名</label><input id="u" placeholder="3-20 位字母数字下划线">
-    <div id="nick-wrap" style="display:none"><label>昵称</label><input id="nick" placeholder="别人看到的名字"></div>
-    <label>密码</label><input id="p" type="password" placeholder="至少 6 位">
-    <div class="row" style="margin-top:14px;align-items:center;gap:8px">
-      <input type="checkbox" id="remember" style="width:auto;margin:0;flex:none">
-      <label for="remember" style="margin:0;width:auto;font-size:13px">记住账号密码，下次自动填好</label>
+    <label>用户名</label><input id="u" placeholder="3-20 位字母数字下划线" autocomplete="username">
+    <div id="nick-wrap" class="nick-wrap"><label>昵称</label><input id="nick" placeholder="别人看到的名字"></div>
+    <label>密码</label><input id="p" type="password" placeholder="至少 6 位" autocomplete="current-password">
+    <label class="check" style="margin-top:14px">
+      <input type="checkbox" id="remember">
+      <span>记住账号密码，下次自动填好</span>
+    </label>
+    <div class="row" style="margin-top:16px">
+      <button class="btn block" id="go">登录</button>
     </div>
-    <div class="row" style="justify-content:space-between;align-items:center;margin-top:14px">
-      <button class="btn" id="go" style="flex:1">登录</button>
-    </div>
-    <p class="muted" id="remember-hint" style="font-size:12px;margin-top:10px">
-      ${hasSaved ? '已记住 ' + esc(saved.u) + '，<a href="#" id="forget" style="color:var(--brand)">清除</a>' : '密码只保存在这台设备的浏览器里，公用电脑不建议勾选。'}
+    <p class="muted" id="remember-hint" style="font-size:12px;margin:10px 0 0">
+      ${hasSaved ? '已记住 ' + esc(saved.u) + '，<a href="#" id="forget">清除</a>' : '密码只保存在这台设备的浏览器里，公用电脑不建议勾选。'}
     </p>
   </div>`;
   let mode = 'login';
   const uEl = document.getElementById('u'), pEl = document.getElementById('p'), rem = document.getElementById('remember');
   if (hasSaved) { uEl.value = saved.u; pEl.value = saved.p || ''; rem.checked = true; }
 
-  const t1 = document.getElementById('t-login'), t2 = document.getElementById('t-reg');
-  t1.onclick = () => { mode = 'login'; t1.classList.add('on'); t2.classList.remove('on'); document.getElementById('nick-wrap').style.display = 'none'; document.getElementById('go').textContent = '登录'; };
-  t2.onclick = () => { mode = 'reg'; t2.classList.add('on'); t1.classList.remove('on'); document.getElementById('nick-wrap').style.display = 'block'; document.getElementById('go').textContent = '注册并进入'; };
+  const t1 = document.getElementById('t-login'), t2 = document.getElementById('t-reg'), tabsEl = document.getElementById('tabs');
+  const setTab = i => {
+    tabsEl.style.setProperty('--x', i);
+    mode = i ? 'reg' : 'login';
+    t1.classList.toggle('on', !i); t2.classList.toggle('on', !!i);
+    document.getElementById('nick-wrap').classList.toggle('open', !!i);
+    document.getElementById('go').textContent = i ? '注册并进入' : '登录';
+  };
+  t1.onclick = () => setTab(0);
+  t2.onclick = () => setTab(1);
 
   const forget = document.getElementById('forget');
   if (forget) forget.onclick = (e) => {
@@ -192,22 +279,38 @@ function viewAuth() {
 /* ---------- 首页 ---------- */
 function viewHome() {
   const cards = [
-    ['🎭', '谁是卧底', '建房发房间码，同学进来开一局', '/game'],
-    ['📍', '探店打卡', '记下吃过的店，地图上看足迹', '/shop'],
-    ['📣', '活动报名', '发活动，扫码报名和签到', '/activity'],
-    ['💰', '共享账本', '宿舍 AA，自动算清谁欠谁', '/ledger']
+    { i: '🎭', t: '谁是卧底', d: '建房发房间码，同学进来开一局', p: '/game', c: 'card-a', k: 'game', s: '4-10 人' },
+    { i: '📍', t: '探店打卡', d: '记下吃过的店，地图上看足迹', p: '/shop', c: 'card-b', k: 'shop', s: '…' },
+    { i: '📣', t: '活动报名', d: '发活动，扫码报名和签到', p: '/activity', c: 'card-c', k: 'activity', s: '…' },
+    { i: '💰', t: '共享账本', d: '宿舍 AA，自动算清谁欠谁', p: '/ledger', c: 'card-d', k: 'ledger', s: '…' }
   ];
   app().innerHTML = `
-    <div class="row" style="align-items:center;gap:14px;margin-bottom:6px">
-      <div style="width:52px;height:52px;border-radius:50%;overflow:hidden;flex:none;background:#eef2f0;display:flex;align-items:center;justify-content:center;color:#2f9e79;font-size:20px">
-        ${ME.avatar ? `<img src="${esc(asset(ME.avatar))}" style="width:100%;height:100%;object-fit:cover;display:block">` : esc((ME.nickname || '?')[0])}
+    <div class="hero">
+      <div class="avatar">
+        ${ME.avatar ? `<img src="${esc(asset(ME.avatar))}" alt="">` : esc((ME.nickname || '?')[0])}
       </div>
-      <h1 style="margin:0">你好，${esc(ME.nickname)}</h1>
+      <div>
+        <p class="eyebrow">WELCOME BACK</p>
+        <h1>你好，${esc(ME.nickname)}</h1>
+      </div>
     </div>
     <p class="muted">挑一个开始，所有记录都在你自己的服务器上。</p>
     <div class="grid">
-      ${cards.map(c => `<a class="card" href="${c[3]}"><div class="ico">${c[0]}</div><h3>${c[1]}</h3><small>${c[2]}</small></a>`).join('')}
+      ${cards.map(c => `<a class="card ${c.c}" href="${link(c.p)}">
+        <span class="card-stat" id="st-${c.k}">${c.s}</span>
+        <div class="ico">${c.i}</div><h3>${c.t}</h3><small>${c.d}</small>
+        <span class="card-cta">进入<i>→</i></span></a>`).join('')}
     </div>`;
+
+  (async () => {
+    try {
+      const [sk, sl, sa] = await Promise.all([apiSilent('/api/checkins'), apiSilent('/api/ledgers'), apiSilent('/api/activities')]);
+      const put = (k, n, unit) => { const el = document.getElementById('st-' + k); if (el && n) el.textContent = n + ' ' + unit; };
+      if (sk.ok) put('shop', (sk.data || []).length, '家');
+      if (sl.ok) put('ledger', (sl.data || []).length, '本');
+      if (sa.ok) put('activity', (sa.data || []).length, '场');
+    } catch (e) {}
+  })();
 }
 
 /* ---------- 谁是卧底 ---------- */
@@ -219,14 +322,17 @@ async function viewGame() {
   app().innerHTML = `
     <h1>谁是卧底</h1>
     <p class="muted">4-10 人一局，房主开局后按顺序描述，再一起投票。</p>
-    <div class="panel">
-      <h3>创建房间</h3>
-      <p class="muted">创建后把 6 位房间码发给同学。</p>
-      <button class="btn" id="create">建房</button>
-    </div>
-    <div class="panel">
-      <h3>加入房间</h3>
-      <div class="row"><input id="code" placeholder="输入房间码，如 A3F7K9" style="flex:1;text-transform:uppercase"><button class="btn ghost" id="join">加入</button></div>
+    <div class="two">
+      <div class="panel">
+        <h3>创建房间</h3>
+        <p class="muted" style="margin-bottom:14px">创建后把 6 位房间码发给同学。</p>
+        <button class="btn" id="create">建房</button>
+      </div>
+      <div class="panel">
+        <h3>加入房间</h3>
+        <label>房间码</label>
+        <div class="row"><input id="code" placeholder="如 A3F7K9" style="flex:1;text-transform:uppercase;letter-spacing:.12em"><button class="btn ghost" id="join" style="flex:none">加入</button></div>
+      </div>
     </div>`;
   document.getElementById('create').onclick = async () => {
     const r = await api('/api/game/rooms', 'POST', {});
@@ -269,7 +375,7 @@ async function renderRoom(code) {
         <h3>玩家（${d.players.length}）</h3>
         <div class="list">
           ${d.players.map(p => `<div class="item"><div><b>${esc(p.nickname)}</b>${p.user_id === d.me ? '（你）' : ''}
-            ${p.alive ? '' : '<span class="chip" style="background:#fdeeee;color:#b94a48">已出局</span>'}
+            ${p.alive ? '' : '<span class="chip out">已出局</span>'}
             ${!p.alive || d.winner ? `<span class="chip">${p.spy === 1 ? '卧底' : '平民'}</span>` : ''}
             ${p.desc ? `<div class="meta">“${esc(p.desc)}”</div>` : ''}</div>
             <div class="meta">#${p.ord}</div></div>`).join('')}
@@ -314,7 +420,7 @@ async function viewSettings() {
   const slug = (r.data && r.data.slug) || d.slug;
   const ava = (r.data && r.data.avatar) || ME.avatar || null;
   app().innerHTML = `
-    <p style="margin:0 0 12px"><a class="btn ghost sm" href="${link('/')}" style="text-decoration:none;display:inline-block">← 返回首页</a></p>
+    <a class="back" href="${link('/')}"><span>←</span> 返回首页</a>
     <h1>设置中心</h1>
     <p class="muted">账号资料、密码和分享链接都在这里改。</p>
 
@@ -322,12 +428,13 @@ async function viewSettings() {
       <h3>账号资料</h3>
       <label>头像</label>
       <div class="row" style="align-items:center;gap:16px">
-        <div id="ava-prev" style="width:76px;height:76px;border-radius:50%;overflow:hidden;flex:none;background:#eef2f0;display:flex;align-items:center;justify-content:center;color:#2f9e79;font-size:28px">
-          ${ava ? `<img src="${esc(asset(ava))}" alt="" style="width:100%;height:100%;object-fit:cover;display:block">` : esc((ME.nickname || '?')[0])}
-        </div>
-        <div>
-          <button class="btn ghost sm" id="pick-ava" style="margin-bottom:6px">选择照片</button>
-          <p class="muted" style="font-size:12px;margin:0">从本地选 jpg / png，自动居中裁成方形</p>
+        <span class="avatar-box">
+          <span id="ava-prev" class="avatar lg">${ava ? `<img src="${esc(asset(ava))}" alt="">` : esc((ME.nickname || '?')[0])}</span>
+          <span class="cam">📷</span>
+        </span>
+        <div style="flex:1;min-width:160px">
+          <button class="btn ghost sm" id="pick-ava">选择照片</button>
+          <p class="muted" style="font-size:12px;margin:8px 0 0">从本地选 jpg / png，自动居中裁成方形。</p>
         </div>
         <input type="file" id="ava-file" accept="image/*" style="display:none">
       </div>
@@ -340,26 +447,28 @@ async function viewSettings() {
       <div class="row" style="margin-top:16px"><button class="btn" id="save-acc">保存资料</button></div>
     </div>
 
-    <div class="panel">
-      <h3>修改密码</h3>
-      <label>当前密码</label><input id="oldp" type="password" autocomplete="current-password">
-      <label>新密码</label><input id="newp" type="password" autocomplete="new-password" placeholder="至少 6 位">
-      <label>确认新密码</label><input id="newp2" type="password" autocomplete="new-password">
-      <div class="row" style="margin-top:16px"><button class="btn ghost" id="save-pwd">更新密码</button></div>
-      <p class="muted" style="font-size:12px;margin-top:8px">改完不用重新登录，当前会话保持有效。</p>
-    </div>
-
-    <div class="panel">
-      <h3>我的探店分享链接</h3>
-      <p class="link">${slug ? esc(pubUrl('/shop/' + slug)) : '暂无，先注册后自动生成'}</p>
-      <p class="muted">别人打开这个链接就能看到你的探店足迹，不用登录。</p>
-      ${slug ? `<button class="btn ghost sm" id="copy-share">复制链接</button>` : ''}
-    </div>
-
-    <div class="panel">
-      <h3>退出登录</h3>
-      <p class="muted">退出后需要重新登录；勾选过“记住账号密码”的话，登录页会自动填好。</p>
-      <button class="btn ghost" id="logout">退出登录</button>
+    <div class="two">
+      <div class="panel">
+        <h3>修改密码</h3>
+        <label>当前密码</label><input id="oldp" type="password" autocomplete="current-password">
+        <label>新密码</label><input id="newp" type="password" autocomplete="new-password" placeholder="至少 6 位">
+        <label>确认新密码</label><input id="newp2" type="password" autocomplete="new-password">
+        <div class="row" style="margin-top:16px"><button class="btn ghost" id="save-pwd">更新密码</button></div>
+        <p class="muted" style="font-size:12px;margin:8px 0 0">改完不用重新登录，当前会话保持有效。</p>
+      </div>
+      <div class="stack">
+        <div class="panel">
+          <h3>我的探店分享链接</h3>
+          <p class="link">${slug ? esc(pubUrl('/shop/' + slug)) : '暂无，先注册后自动生成'}</p>
+          <p class="muted" style="font-size:12px;margin:10px 0">别人打开这个链接就能看到你的探店足迹，不用登录。</p>
+          ${slug ? `<button class="btn ghost sm" id="copy-share">复制链接</button>` : ''}
+        </div>
+        <div class="panel">
+          <h3>退出登录</h3>
+          <p class="muted" style="font-size:12px">退出后需要重新登录；勾选过“记住账号密码”的话，登录页会自动填好。</p>
+          <button class="btn ghost" id="logout">退出登录</button>
+        </div>
+      </div>
     </div>`;
 
   const fileEl = document.getElementById('ava-file');
@@ -536,17 +645,25 @@ async function viewActivity() {
   app().innerHTML = `
     <h1>活动报名签到</h1>
     <p class="muted">报名链接和签到二维码都自动生成，发群里就行。</p>
-    <div class="panel">
-      <h3>发起活动</h3>
-      <div class="row"><input id="title" placeholder="活动名称，如 周五桌游夜" style="flex:2"><input id="time" placeholder="时间，如 11-28 19:30" style="flex:1"></div>
-      <div class="row" style="margin-top:8px"><input id="place" placeholder="地点" style="flex:2"><input id="cap" type="number" placeholder="人数上限（0 不限）" style="flex:1"></div>
-      <label>说明</label><textarea id="body" placeholder="带什么、几点集合"></textarea>
-      <button class="btn" id="create">创建活动</button>
-    </div>
-    <div class="panel"><h3>我发起的</h3>${list.length ? list.map(a => `
-      <div class="item"><div><b>${esc(a.title)}</b> ${a.open ? '<span class="chip">报名中</span>' : '<span class="chip" style="background:#f2f2f2;color:#888">已关闭</span>'}
-        <div class="meta">${esc(a.time || '')} · ${esc(a.place || '')} · 已报名 ${a.signed}${a.capacity ? '/' + a.capacity : ''}</div></div>
-        <button class="btn ghost sm" data-open="${a.id}">管理</button></div>`).join('') : '<div class="empty">还没有活动。</div>'}
+    <div class="two">
+      <div class="panel">
+        <h3>发起活动</h3>
+        <label>活动名称</label>
+        <input id="title" placeholder="如 周五桌游夜">
+        <div class="row">
+          <div style="flex:1;min-width:120px"><label>时间</label><input id="time" placeholder="11-28 19:30"></div>
+          <div style="flex:1;min-width:120px"><label>人数上限</label><input id="cap" type="number" placeholder="0 表示不限"></div>
+        </div>
+        <label>地点</label>
+        <input id="place" placeholder="宿舍楼下活动室">
+        <label>说明</label><textarea id="body" placeholder="带什么、几点集合"></textarea>
+        <button class="btn" id="create" style="margin-top:12px">创建活动</button>
+      </div>
+      <div class="panel"><h3>我发起的</h3>${list.length ? list.map(a => `
+        <div class="item"><div><b>${esc(a.title)}</b> ${a.open ? '<span class="chip">报名中</span>' : '<span class="chip off">已关闭</span>'}
+          <div class="meta">${esc(a.time || '')} · ${esc(a.place || '')} · 已报名 ${a.signed}${a.capacity ? '/' + a.capacity : ''}</div></div>
+          <button class="btn ghost sm" data-open="${a.id}">管理</button></div>`).join('') : '<div class="empty">还没有活动。</div>'}
+      </div>
     </div>
     <div id="detail"></div>`;
   document.getElementById('create').onclick = async () => {
@@ -630,15 +747,21 @@ async function viewLedger() {
   app().innerHTML = `
     <h1>共享账本</h1>
     <p class="muted">宿舍、家庭 AA，月底自动算清谁该给谁多少。</p>
-    <div class="panel">
-      <h3>新建账本</h3>
-      <div class="row"><input id="lname" placeholder="账本名，如 404 宿舍" style="flex:2">
-        <select id="lkind" style="flex:1"><option>宿舍</option><option>家庭</option><option>其他</option></select>
-        <button class="btn" id="lcreate">创建</button></div>
-    </div>
-    <div class="panel">
-      <h3>加入别人的账本</h3>
-      <div class="row"><input id="lcode" placeholder="输入邀请码" style="flex:1"><button class="btn ghost" id="ljoin">加入</button></div>
+    <div class="two">
+      <div class="panel">
+        <h3>新建账本</h3>
+        <label>账本名</label>
+        <input id="lname" placeholder="如 404 宿舍">
+        <div class="row" style="margin-top:12px">
+          <select id="lkind" style="flex:1"><option>宿舍</option><option>家庭</option><option>其他</option></select>
+          <button class="btn" id="lcreate" style="flex:none">创建</button>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>加入别人的账本</h3>
+        <label>邀请码</label>
+        <div class="row"><input id="lcode" placeholder="输入邀请码" style="flex:1;text-transform:uppercase;letter-spacing:.1em"><button class="btn ghost" id="ljoin" style="flex:none">加入</button></div>
+      </div>
     </div>
     <div class="panel"><h3>我的账本</h3>
       ${list.length ? list.map(l => `<div class="item"><div><b>${esc(l.name)}</b> <span class="chip">${esc(l.kind)}</span>
@@ -735,6 +858,7 @@ async function showLedger(id) {
 
 /* ---------- 启动 ---------- */
 (async function boot() {
+  await loadConfig();
   const r = await api('/api/me');
   ME = (r.ok && r.data) ? r.data : null;
   if (!ME) setToken('');
